@@ -1,0 +1,102 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Malicdem LMS</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef4f3,#10201f);--card:light-dark(#fff,#19302e);--ink:light-dark(#12302d,#e4f1ee);--a:light-dark(#0b6e63,#5fd0bd);--hi:#f2b134}
+body{margin:0 auto;max-width:56rem;padding:1rem;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:4px solid var(--hi)}
+section,details{background:var(--card);padding:1rem;margin:.7rem 0;border-radius:8px}
+button,input,select,textarea{font:inherit;padding:.4rem .7rem;margin:.2rem;max-width:100%}
+button{background:var(--a);color:var(--bg);border:0;border-radius:6px;cursor:pointer}
+textarea{width:95%;min-height:5rem}summary{cursor:pointer}
+.flow{display:flex;flex-wrap:wrap;gap:.5rem}.flow div{flex:1 1 10rem;border-top:6px solid var(--a);background:var(--bg);padding:.7rem}
+pre{white-space:pre-wrap;border-left:4px solid var(--hi);padding-left:.7rem}.scroll{overflow:auto}td,th{border:1px solid var(--a);padding:.3rem .6rem}
+</style><header><h2>Malicdem LMS</h2><span id="who"></span></header><main id="m"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="data.js"></script><script src="config.js"></script><script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const btn=(t,f)=>`<button onclick="${f}">${t}</button>`;
+const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+const PER={Prelim:[1,6],Midterm:[7,12],Final:[13,18]};
+let me,cid,D,tick;
+async function q(p){const{data,error}=await p;if(error){alert(error.message);throw error}return data}
+async function home(){
+ clearInterval(tick);cid=null;
+ const{data:{session}}=await sb.auth.getSession();
+ if(!session){$('#who').innerHTML='';$('#m').innerHTML=`<section><h3>Sign in</h3><input id="u" type="email" placeholder="Email"><input id="p" type="password" placeholder="Password">${btn('Sign in','login()')}</section>`;return}
+ me=await q(sb.from('profiles').select().eq('id',session.user.id).single());
+ $('#who').innerHTML=esc(me.email)+' ('+me.role+') '+btn('Courses','home()')+btn('Change password','myPass()')+btn('Sign out','sb.auth.signOut().then(home)');
+ let ids=Object.keys(COURSES);
+ if(me.role=='student')ids=(await q(sb.from('enrol').select().eq('uid',me.id))).map(e=>e.course);
+ let h=ids.map(c=>`<section><b>${COURSES[c].name}</b> ${btn('Open',`course('${c}')`)}</section>`).join('')||'<p>No courses yet. Ask your teacher to add you.</p>';
+ if(me.role=='admin'){const all=await q(sb.from('profiles').select().order('email'));
+  h+=`<section><h3>Accounts</h3>${all.map(u=>`<p>${esc(u.email)} <select onchange="setRole('${u.id}',this.value)" ${u.id==me.id?'disabled':''}>${['student','teacher','admin'].map(r=>`<option ${r==u.role?'selected':''}>${r}`).join('')}</select>${btn('Reset password',`reset('${u.id}')`)}${u.id==me.id?'':btn('Delete',`del('${u.id}')`)}</p>`).join('')}<input id="nu" type="email" placeholder="Email"><input id="np" placeholder="Password (8+)">${btn('Create account','make()')}</section>`}
+ $('#m').innerHTML=h;
+}
+async function login(){await q(sb.auth.signInWithPassword({email:$('#u').value.trim(),password:$('#p').value}));home()}
+async function myPass(){const p=prompt('New password (8+ characters)');if(p?.length>=8){await q(sb.auth.updateUser({password:p}));alert('Password changed.')}}
+async function setRole(id,role){await q(sb.from('profiles').update({role}).eq('id',id))}
+async function reset(u){const p=prompt('New password (8+ characters)');if(p){await q(sb.rpc('admin_password',{u,p}));alert('Password reset.')}}
+async function del(u){if(confirm('Delete this account and its records?')){await q(sb.rpc('admin_delete',{u}));home()}}
+async function signup(){
+ const c=supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{persistSession:false,storageKey:'tmp'}});
+ return (await q(c.auth.signUp({email:$('#nu').value.trim(),password:$('#np').value}))).user.id;
+}
+async function make(){await signup();home()}
+async function course(c){
+ clearInterval(tick);cid=c;const t=me.role!='student';
+ const get=n=>q(sb.from(n).select().eq('course',c));
+ const[les,qz,op,wk,at,en]=await Promise.all(['lessons',t?'quizzes':null,'opens','work','attempts','enrol'].map(n=>n?get(n):[]));
+ D={les,qz,op,wk,at,en,pr:t?await q(sb.from('profiles').select()):[]};
+ let h=`<h3>${COURSES[c].name}</h3>`+(t?monitor():`<progress max="18" value="${wk.filter(w=>w.done).length}"></progress>`);
+ COURSES[c].weeks.forEach((n,i)=>{const w=i+1;h+=`<details><summary><b>Week ${w}</b> ${esc(n)} ${!t&&mine(w).done?'✅':''}</summary>${week(w,t)}</details>`;
+  const p=Object.keys(PER).find(k=>PER[k][1]==w);if(p)h+=`<section><b>${p} examination</b> ${evalUI(p,t)}</section>`});
+ $('#m').innerHTML=h;
+}
+const lesson=w=>D.les.find(l=>l.week==w)?.data||{points:[],example:'',activity:''};
+const mine=w=>D.wk.find(x=>x.week==w)||{};
+function week(w,t){
+ const l=lesson(w),has=l.points.length;
+ let h=has?`<div class="flow">${l.points.map((p,i)=>`<div><b>${i+1}</b><br>${esc(p)}</div>`).join('')}</div><h4>Example</h4><pre>${esc(l.example)}</pre><h4>Hands-on activity</h4><p>${esc(l.activity)}</p>`:'<p>The teacher has not added this lesson yet.</p>';
+ if(t)return h+evalUI('W'+w,t)+btn('Edit lesson',`edit(${w})`)+`<div id="e${w}"></div>`;
+ if(has)h+=`<textarea id="a${w}" placeholder="Your answer or repository link">${esc(mine(w).answer)}</textarea>${btn('Submit activity',`act(${w})`)}${btn('Mark lesson done',`done_(${w})`)}`;
+ return h+'<p><b>Quiz</b> '+evalUI('W'+w,t)+'</p>';
+}
+async function put(w,o){await q(sb.from('work').upsert({course:cid,uid:me.id,week:w,...o}))}
+async function act(w){await put(w,{answer:$('#a'+w).value});D.wk=await q(sb.from('work').select().eq('course',cid));alert('Activity submitted.')}
+async function done_(w){await put(w,{done:true});course(cid)}
+function evalUI(k,t){
+ const o=D.op.some(x=>x.k==k);
+ if(t){const[a,b]=PER[k]||[+k.slice(1),+k.slice(1)],n=D.qz.filter(x=>x.week>=a&&x.week<=b).reduce((s,x)=>s+x.questions.length,0);
+  return btn(o?'Close to students':'Open to students',`toggle('${k}',${o})`)+` ${n} questions`}
+ const s=D.at.find(x=>x.k==k);if(s&&s.score!=null)return `Score: ${s.score}/${s.total}`;
+ return o?btn('Start timed attempt',`quiz('${k}')`):'🔒 Not open yet';
+}
+async function toggle(k,o){await q(o?sb.from('opens').delete().eq('course',cid).eq('k',k):sb.from('opens').insert({course:cid,k}));course(cid)}
+async function quiz(k){
+ const d=await q(sb.rpc('start_quiz',{c:cid,k})),end=Date.now()+d.left*1000;
+ $('#m').innerHTML='<h3 id="time"></h3>'+d.q.map((x,i)=>`<section><p>${esc(x.t)}</p>${x.o.map(v=>`<label><input type="radio" name="q${i}" value="${esc(v)}"> ${esc(v)}</label><br>`).join('')}</section>`).join('')+'<button id="go">Submit answers</button>';
+ const send=async()=>{clearInterval(tick);await q(sb.rpc('submit_quiz',{c:cid,k,ans:d.q.map((_,i)=>$(`[name=q${i}]:checked`)?.value??null)}));course(cid)};
+ $('#go').onclick=send;
+ const run=()=>{const s=Math.ceil((end-Date.now())/1000);if(s<=0)return send();$('#time').textContent=`Time left ${s/60|0}:${String(s%60).padStart(2,'0')}`};
+ clearInterval(tick);tick=setInterval(run,1000);run();
+}
+function monitor(){
+ const of=(a,id)=>a.filter(x=>x.uid==id);
+ return `<section><h4>Students</h4><div class="scroll"><table><tr><th>Email<th>Lessons<th>Scores<th>Activities<th></tr>${D.en.map(({uid})=>`<tr><td>${esc(D.pr.find(p=>p.id==uid)?.email)}<td>${of(D.wk,uid).filter(x=>x.done).length}/18<td>${of(D.at,uid).filter(x=>x.score!=null).map(x=>`${x.k}: ${x.score}/${x.total}`).join('<br>')}<td>${of(D.wk,uid).filter(x=>x.answer).map(x=>`W${x.week}: ${esc(x.answer)}`).join('<br>')}<td>${btn('Remove',`drop_('${uid}')`)}`).join('')}</table></div><input id="nu" type="email" placeholder="Student email"><input id="np" placeholder="Password (new account only)">${btn('Add student','add()')}</section>`;
+}
+async function add(){
+ const old=D.pr.find(p=>p.email==$('#nu').value.trim().toLowerCase());
+ const uid=old?old.id:await signup();
+ await q(sb.from('enrol').upsert({course:cid,uid}));course(cid);
+}
+async function drop_(uid){if(confirm('Remove this student from the course?')){await q(sb.from('enrol').delete().eq('course',cid).eq('uid',uid));course(cid)}}
+function edit(w){
+ const l=lesson(w),z=D.qz.find(x=>x.week==w)?.questions||[];
+ $('#e'+w).innerHTML=`<p>Key points, one per line</p><textarea id="ep">${esc(l.points.join('\n'))}</textarea><p>Example</p><textarea id="ex">${esc(l.example)}</textarea><p>Hands-on activity</p><textarea id="ea">${esc(l.activity)}</textarea><p>Quiz, one per line: question | correct | wrong | wrong</p><textarea id="eq">${esc(z.map(x=>x.join(' | ')).join('\n'))}</textarea>${btn('Save lesson',`keep(${w})`)}`;
+}
+async function keep(w){
+ const lines=i=>$(i).value.split('\n').map(s=>s.trim()).filter(Boolean);
+ await q(sb.from('lessons').upsert({course:cid,week:w,data:{points:lines('#ep'),example:$('#ex').value,activity:$('#ea').value}}));
+ await q(sb.from('quizzes').upsert({course:cid,week:w,questions:lines('#eq').map(s=>s.split('|').map(x=>x.trim())).filter(x=>x.length>2)}));
+ course(cid);
+}
+home();
+</script></html>
